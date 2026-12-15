@@ -56,7 +56,7 @@ data class ConfigView(
 enum class CastMode(val label: String, val hint: String) {
     STANDARD("虚拟屏", "在独立虚拟屏启动标准版地图，兼容性最佳"),
     UCAR("精简车机", "启动高德 / 百度精简车机版界面，免 Root 无广告"),
-    CARLIFE("CarLife", "转发本机 Car+ 车联画面（已 Root 可自动拉起）"),
+    CARLIFE("CarLife", "CarLife 2.0 加密车联（支持 OPPO Car+ / 小米 CarWith / vivo Jovi / 百度 CarLife+，免 Root 拉起与音频输出）"),
 }
 
 data class AppSnapshot(

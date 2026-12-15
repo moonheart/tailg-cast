@@ -2,6 +2,17 @@
 
 本文件记录 **王者骑行助手 (`tailg-cast`)** 各版本的变更内容。每次通过 `v*` 标签触发 GitHub Actions 发版时，CI 会自动从本文件中提取对应版本的更新说明作为 Release Notes。
 
+## [v0.6.0] - 2026-12-15
+
+### 新增
+- **按时间段自动切换目的地**：支持配置多条时间段规则（含跨午夜时段，如 `13:00–05:00`），首次开启自动生成早晚默认通勤规则（公司 / 家）；投屏自动拉起导航时按当前时间自动命中目的地，未命中时回退手动默认目的地。
+- **快捷出发卡片优化**：目的地选择置顶到卡片最前方，支持一键切换「按时段」或手动固定目的地；高德地图 / 百度地图切换统一收纳到二级「管理目的地与导航设置」页。
+- **CarLife 2.0 转发链路增强**：完善 `CarlifeBridge`、`CarlifeHost`、`CarlifeDecoder`、`CarlifeAudio` 与 `AvcFraming` 的音视频转发与多品牌车联适配。
+
+### 修复
+- **修复 ColorOS 17 / Android 17（API 37）虚拟屏与内嵌预览小窗无法操作**：Android 17 移除了 `InputManager.getInstance()`；`VdHelperMain` 改为依次回退 `InputManagerGlobal.getInstance()` → `InputManager.getInstance()` → `Context.INPUT_SERVICE` → `IInputManager`，恢复触摸与按键注入及自动点击开始导航。
+- **修复开始投屏时内嵌预览小窗首帧黑屏**：修复解码器启动早于编码器产出 `SPS/PPS` 导致的黑屏竞态，`PreviewDecoder` 与预览 Sink 会在收到首包配置帧时自动补齐并请求关键帧，无需再切换 Tab 刷新画面。
+
 ## [v0.5.0] - 2026-11-30
 
 ### 新增

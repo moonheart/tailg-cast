@@ -81,6 +81,7 @@ import com.tailg.cast.theme.ThemeServerAction
 import com.tailg.cast.theme.ThemeUploadMode
 import com.tailg.probe.BleLink
 import com.tailg.probe.CarCmd
+import com.tailg.probe.CarlifeHost
 import com.tailg.probe.CastEngine
 import com.tailg.probe.CloudApi
 import com.tailg.probe.Config
@@ -1057,7 +1058,12 @@ fun CastApp() {
                                 onStopService = { ctx.stopService(Intent(ctx, ProbeService::class.java)) },
                                 onStartCast = {
                                     if (snap.cfg.carlifeMode) {
-                                        toast(ctx, "CarLife 车联转发模式")
+                                        val host = CarlifeHost.resolve(null, CarlifeHost.installed(ctx))
+                                        toast(
+                                            ctx,
+                                            if (host != null) "CarLife 2.0 车联转发（${host.title}）"
+                                            else "CarLife 2.0 车联转发模式",
+                                        )
                                         Thread { ProbeService.startCast(-1, null) }.start()
                                     } else {
                                         val backend = snap.cfg.backend

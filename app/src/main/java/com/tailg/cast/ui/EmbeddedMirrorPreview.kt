@@ -73,6 +73,13 @@ fun EmbeddedMirrorPreview(
         detach()
         val dec = PreviewDecoder()
         val newSink = CastEngine.PreviewSink { nal, key ->
+            if (!dec.hasCodecConfig()) {
+                val cfg = eng.codecConfigBytes()
+                if (cfg != null && cfg.isNotEmpty()) {
+                    dec.resetCodecConfig(cfg)
+                    if (!key) eng.requestKeyFrame()
+                }
+            }
             dec.feed(nal, key)
         }
         decoder = dec

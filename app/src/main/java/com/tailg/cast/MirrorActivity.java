@@ -215,7 +215,15 @@ public class MirrorActivity extends Activity implements SurfaceHolder.Callback {
             @Override
             public void onFrame(byte[] nal, boolean key) {
                 PreviewDecoder d = decoder;
-                if (d != null) d.feed(nal, key);
+                if (d == null) return;
+                if (!d.hasCodecConfig()) {
+                    byte[] cfg = e.codecConfigBytes();
+                    if (cfg != null && cfg.length > 0) {
+                        d.resetCodecConfig(cfg);
+                        if (!key) e.requestKeyFrame();
+                    }
+                }
+                d.feed(nal, key);
             }
         });
         e.requestKeyFrame();

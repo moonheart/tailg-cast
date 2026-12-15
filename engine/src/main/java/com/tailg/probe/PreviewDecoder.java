@@ -16,8 +16,8 @@ public final class PreviewDecoder {
     private MediaCodec codec;
     private Surface surface;
     private volatile boolean running;
-    private byte[] config;
-    private boolean awaitingKey = true;
+    private volatile byte[] config;
+    private volatile boolean awaitingKey = true;
     private Thread thread;
 
     public interface Listener {
@@ -61,12 +61,39 @@ public final class PreviewDecoder {
         }
     }
 
+    public boolean hasCodecConfig() {
+        byte[] cfg = config;
+        return cfg != null && cfg.length > 0;
+    }
+
+    /** 检查 NAL 缓冲里是否已经自带 H.264 SPS（NAL type 7）。 */
+    private static boolean containsSps(byte[] nal) {
+        if (nal == null || nal.length < 5) return false;
+        for (int i = 0; i + 4 < nal.length; i++) {
+            if (nal[i] == 0 && nal[i + 1] == 0) {
+                int hdr = -1;
+                if (nal[i + 2] == 1) {
+                    hdr = nal[i + 3] & 0x1F;
+                } else if (nal[i + 2] == 0 && nal[i + 3] == 1) {
+                    hdr = nal[i + 4] & 0x1F;
+                }
+                if (hdr == 7) return true;
+            }
+        }
+        return false;
+    }
+
     /** 送一帧编码数据；关键帧会自动补 SPS/PPS。 */
     public void feed(byte[] nal, boolean key) {
         MediaCodec c = codec;
         if (!running || c == null) return;
+        byte[] cfg = config;
         if (awaitingKey) {
             if (!key) return;            // 先等关键帧，否则解出来是花屏
+            if ((cfg == null || cfg.length == 0) && !containsSps(nal)) {
+                // 尚未拿到 SPS/PPS 时绝不能提前放行，否则硬件解码器会一直黑屏
+                return;
+            }
             awaitingKey = false;
         }
         try {
@@ -76,9 +103,9 @@ public final class PreviewDecoder {
             if (buf == null) return;
             buf.clear();
             int total = 0;
-            if (key && config != null) {
-                buf.put(config);
-                total += config.length;
+            if (key && cfg != null && cfg.length > 0) {
+                buf.put(cfg);
+                total += cfg.length;
             }
             if (nal.length > buf.remaining()) return;
             buf.put(nal);

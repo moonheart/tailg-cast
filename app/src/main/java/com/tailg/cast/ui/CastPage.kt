@@ -104,6 +104,9 @@ fun CastPage(
     var favorites by remember { mutableStateOf(NavFavorites.list(ctx)) }
     var activeFavId by remember { mutableStateOf(NavFavorites.activeId(ctx)) }
     var navAuto by remember { mutableStateOf(NavFavorites.isAutoStart(ctx)) }
+    var scheduleEnabled by remember { mutableStateOf(NavFavorites.isScheduleEnabled(ctx)) }
+    var timeRules by remember { mutableStateOf(NavFavorites.listRules(ctx)) }
+    var nowMinute by remember { mutableStateOf(NavFavorites.currentMinuteOfDay()) }
     val accessibilityOn by NavAccessibility.enabled.collectAsState()
     val privConnected by PrivKitBridge.connected.collectAsState()
     val privStartupDone by PrivKitBridge.startupDone.collectAsState()
@@ -112,7 +115,17 @@ fun CastPage(
         favorites = NavFavorites.list(ctx)
         activeFavId = NavFavorites.activeId(ctx)
         navAuto = NavFavorites.isAutoStart(ctx)
+        scheduleEnabled = NavFavorites.isScheduleEnabled(ctx)
+        timeRules = NavFavorites.listRules(ctx)
+        nowMinute = NavFavorites.currentMinuteOfDay()
         NavAccessibility.isEnabled(ctx)
+    }
+
+    LaunchedEffect(scheduleEnabled) {
+        while (scheduleEnabled) {
+            nowMinute = NavFavorites.currentMinuteOfDay()
+            delay(30_000)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -437,17 +450,28 @@ fun CastPage(
     }
 
     // 2. 快捷出发（高频操作：置顶到主控台正下方）
-    val activeFav = favorites.firstOrNull { it.id == activeFavId }
+    val matchedRule = if (scheduleEnabled) {
+        NavFavorites.matchedRuleAt(timeRules, favorites, nowMinute)
+    } else {
+        null
+    }
+    val activeFav = (matchedRule?.let { hit -> favorites.firstOrNull { it.id == hit.favoriteId } })
+        ?: favorites.firstOrNull { it.id == activeFavId }
+        ?: favorites.firstOrNull()
     val mapLabel = NavFavorites.shortLabelFor(mapProvider)
     SectionCard(
         title = "快捷出发",
         subtitle = if (navAuto && activeFav != null) {
-            "投屏后用${mapLabel}前往「${activeFav.name}」"
+            if (matchedRule != null) {
+                "按时段 · 用${mapLabel}前往「${activeFav.name}」"
+            } else {
+                "投屏后用${mapLabel}前往「${activeFav.name}」"
+            }
         } else {
             "开启右侧开关后，投屏时自动拉起${mapLabel}导航"
         },
         iconPainter = painterResource(R.drawable.ic_ctrl_navigation),
-        helpText = "可切换高德地图或百度地图作为投屏导航应用；开启自动导航后，每次开始投屏会自动打开对应路线页前往选中的目的地。",
+        helpText = "可按时间段自动切换目的地，也可手动固定某个常用目的地；开启自动导航后，每次开始投屏会自动打开对应路线页前往生效的目的地。",
         action = {
             Switch(
                 checked = navAuto,
@@ -458,39 +482,59 @@ fun CastPage(
             )
         },
     ) {
-        Text(
-            "导航应用",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        ChipRow(
-            options = listOf("高德地图", "百度地图"),
-            selected = NavFavorites.labelFor(mapProvider),
-        ) { picked ->
-            onSwitchMap(if (picked == "百度地图") NavFavorites.MAP_BAIDU else NavFavorites.MAP_AMAP)
+        // 目的地选择置顶，方便出发前快速切换
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (navAuto) "目的地" else "目的地（开启上方开关后自动出发）",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (scheduleEnabled && matchedRule != null && activeFav != null) {
+                Text(
+                    "当前命中：${activeFav.name}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
-        Text(
-            if (navAuto) "默认目的地" else "默认目的地（开启上方开关后自动出发）",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         if (favorites.isNotEmpty()) {
+            val scheduleOption = "按时段"
+            val destOptions = listOf(scheduleOption) + favorites.map { it.name }
+            val selectedDest = if (scheduleEnabled) scheduleOption else activeFav?.name
             ChipRow(
-                options = favorites.map { it.name },
-                selected = activeFav?.name,
+                options = destOptions,
+                selected = selectedDest,
                 modifier = Modifier.alpha(if (navAuto) 1f else 0.68f),
-            ) { pickedName ->
-                val target = favorites.firstOrNull { it.name == pickedName } ?: return@ChipRow
-                activeFavId = target.id
-                NavFavorites.setActive(ctx, target.id)
+            ) { picked ->
+                if (picked == scheduleOption) {
+                    NavFavorites.setScheduleEnabled(ctx, true)
+                    scheduleEnabled = true
+                    timeRules = NavFavorites.listRules(ctx)
+                    nowMinute = NavFavorites.currentMinuteOfDay()
+                } else {
+                    val target = favorites.firstOrNull { it.name == picked } ?: return@ChipRow
+                    NavFavorites.setScheduleEnabled(ctx, false)
+                    scheduleEnabled = false
+                    activeFavId = target.id
+                    NavFavorites.setActive(ctx, target.id)
+                }
             }
         } else {
             EmptyHint("添加家或公司地址，投屏时自动开始导航。")
         }
         ActionRow(
-            title = "管理常用目的地",
-            subtitle = "已存 ${favorites.size} 个 · ${if (accessibilityOn) "自动开始导航已开启" else "手动点击开始导航"}",
-            badge = if (accessibilityOn) "全自动" else null,
+            title = "管理目的地与导航设置",
+            subtitle = buildString {
+                append(NavFavorites.labelFor(mapProvider))
+                append(" · 已存 ${favorites.size} 个")
+                if (timeRules.isNotEmpty()) append(" · ${timeRules.size} 条时段规则")
+            },
+            badge = if (scheduleEnabled) "按时段" else if (accessibilityOn) "全自动" else null,
             badgeTone = PillTone.Ok,
         ) { onOpenNav() }
     }
@@ -504,7 +548,7 @@ fun CastPage(
             "投屏模式说明：\n" +
             "• 虚拟屏：在独立虚拟屏启动标准版地图。\n" +
             "• 精简车机：调用高德（UcarSplashActivity）或百度（HiCarWelcomeScreen）内置精简车机界面，免 Root 无广告。\n" +
-            "• CarLife：接收本机 Car+ 车联转发；已 Root 会自动拉起 Car+，未 Root 需先在系统「设置 → 连接与共享 → Car+ 车联」手动点去连接。",
+            "• CarLife：基于 CarLife 2.0（RSA/AES 加密与音视频通道）转发本机车联；支持免 Root 拉起 OPPO Car+ / 小米 CarWith / vivo Jovi / 百度 CarLife+（已 Root 的 OPPO 设备支持后台静默拉起）。",
         action = {
             TextButton(onClick = { showQuality = true }) {
                 Text("调整", fontSize = 13.sp)

@@ -1,5 +1,6 @@
 package com.tailg.cast.ui
 
+import android.app.TimePickerDialog
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -82,6 +83,8 @@ fun NavPage(
     var favorites by remember { mutableStateOf(NavFavorites.list(ctx)) }
     var activeFavId by remember { mutableStateOf(NavFavorites.activeId(ctx)) }
     var navAuto by remember { mutableStateOf(NavFavorites.isAutoStart(ctx)) }
+    var scheduleEnabled by remember { mutableStateOf(NavFavorites.isScheduleEnabled(ctx)) }
+    var timeRules by remember { mutableStateOf(NavFavorites.listRules(ctx)) }
     var accessibilityOn by remember { mutableStateOf(NavAccessibility.isEnabled(ctx)) }
     var enablingA11y by remember { mutableStateOf(false) }
     val a11yFlow by NavAccessibility.enabled.collectAsState()
@@ -102,6 +105,12 @@ fun NavPage(
     var deleteFav by remember { mutableStateOf<NavFavorites.Favorite?>(null) }
     var showA11yDialog by remember { mutableStateOf(false) }
 
+    var ruleEditorOpen by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<NavFavorites.TimeRule?>(null) }
+    var editStartMin by remember { mutableStateOf(5 * 60) }
+    var editEndMin by remember { mutableStateOf(13 * 60) }
+    var editRuleFavId by remember { mutableStateOf("") }
+
     var editName by remember { mutableStateOf("") }
     var editLat by remember { mutableStateOf("") }
     var editLon by remember { mutableStateOf("") }
@@ -116,7 +125,37 @@ fun NavPage(
         favorites = NavFavorites.list(ctx)
         activeFavId = NavFavorites.activeId(ctx)
         navAuto = NavFavorites.isAutoStart(ctx)
+        scheduleEnabled = NavFavorites.isScheduleEnabled(ctx)
+        timeRules = NavFavorites.listRules(ctx)
         accessibilityOn = NavAccessibility.isEnabled(ctx)
+    }
+
+    fun openAddRule() {
+        editingRule = null
+        editStartMin = 8 * 60
+        editEndMin = 12 * 60
+        editRuleFavId = favorites.firstOrNull { it.id == activeFavId }?.id
+            ?: favorites.firstOrNull()?.id.orEmpty()
+        ruleEditorOpen = true
+    }
+
+    fun openEditRule(r: NavFavorites.TimeRule) {
+        editingRule = r
+        editStartMin = r.startMinute
+        editEndMin = r.endMinute
+        editRuleFavId = r.favoriteId
+        ruleEditorOpen = true
+    }
+
+    fun pickTime(initialMin: Int, onPicked: (Int) -> Unit) {
+        val norm = NavFavorites.normalizeMinute(initialMin)
+        TimePickerDialog(
+            ctx,
+            { _, h, m -> onPicked(h * 60 + m) },
+            norm / 60,
+            norm % 60,
+            true,
+        ).show()
     }
 
     fun tryAutoEnableA11y() {
@@ -244,7 +283,15 @@ fun NavPage(
         mapOpen = true
     }
 
-    val active = favorites.firstOrNull { it.id == activeFavId }
+    val nowMinute = NavFavorites.currentMinuteOfDay()
+    val matchedRule = if (scheduleEnabled) {
+        NavFavorites.matchedRuleAt(timeRules, favorites, nowMinute)
+    } else {
+        null
+    }
+    val active = (matchedRule?.let { hit -> favorites.firstOrNull { it.id == hit.favoriteId } })
+        ?: favorites.firstOrNull { it.id == activeFavId }
+        ?: favorites.firstOrNull()
 
     SectionCard(
         title = "自动导航",
@@ -262,7 +309,12 @@ fun NavPage(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("投屏后自动打开导航", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    active?.let { "目的地：${it.name}" } ?: "请先在下方选择默认目的地",
+                    when {
+                        active != null && matchedRule != null ->
+                            "目的地：${active.name}（按时段 ${matchedRule.rangeLabel()}）"
+                        active != null -> "目的地：${active.name}"
+                        else -> "请先在下方选择默认目的地"
+                    },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -316,6 +368,111 @@ fun NavPage(
                         .weight(1f)
                         .height(44.dp),
                 ) { Text("测试自动点击（手机屏）", fontSize = 13.sp) }
+            }
+        }
+    }
+
+    SectionCard(
+        title = "按时间段自动切换",
+        subtitle = if (scheduleEnabled && matchedRule != null && active != null) {
+            "当前命中 ${matchedRule.rangeLabel()} → ${active.name}"
+        } else if (scheduleEnabled) {
+            "当前时间未命中规则，将使用默认目的地"
+        } else {
+            "开启后按出发时间自动选择去公司或回家"
+        },
+        iconPainter = painterResource(R.drawable.ic_ctrl_navigation),
+        helpText = "按从上到下的顺序匹配当前时间；支持跨午夜时段（如 13:00–05:00）。未命中任何规则时自动回退到下方手动选中的默认目的地。",
+        action = {
+            Switch(
+                checked = scheduleEnabled,
+                onCheckedChange = { on ->
+                    NavFavorites.setScheduleEnabled(ctx, on)
+                    scheduleEnabled = on
+                    timeRules = NavFavorites.listRules(ctx)
+                },
+            )
+        },
+    ) {
+        if (favorites.isEmpty()) {
+            EmptyHint("请先在下方添加常用目的地，再配置时间段规则。")
+        } else if (timeRules.isEmpty()) {
+            EmptyHint("暂无时段规则。开启上方开关会自动生成默认早晚规则，或点下方按钮自定义。")
+        } else {
+            timeRules.forEach { rule ->
+                val targetName = favorites.firstOrNull { it.id == rule.favoriteId }?.name ?: "已删除目的地"
+                val isCurrentHit = scheduleEnabled && matchedRule?.id == rule.id
+                Surface(
+                    onClick = { openEditRule(rule) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isCurrentHit) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    rule.rangeLabel(),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (isCurrentHit) {
+                                    StatusPill("当前生效", PillTone.Ok)
+                                }
+                            }
+                            Text(
+                                "前往：$targetName",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { openEditRule(rule) }) {
+                            Icon(
+                                Icons.Filled.Edit,
+                                contentDescription = "编辑时段",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = {
+                            NavFavorites.deleteRule(ctx, rule.id)
+                            timeRules = NavFavorites.listRules(ctx)
+                        }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "删除时段",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (favorites.isNotEmpty()) {
+            FilledTonalButton(
+                onClick = { openAddRule() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Text(" 添加时间段规则", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -522,6 +679,77 @@ fun NavPage(
             },
             dismissButton = {
                 TextButton(onClick = { deleteFav = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (ruleEditorOpen) {
+        AlertDialog(
+            onDismissRequest = { ruleEditorOpen = false },
+            title = { Text(if (editingRule == null) "添加时间段规则" else "编辑时间段规则") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { pickTime(editStartMin) { editStartMin = it } },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("开始 ${NavFavorites.formatMinute(editStartMin)}")
+                        }
+                        OutlinedButton(
+                            onClick = { pickTime(editEndMin) { editEndMin = it } },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("结束 ${NavFavorites.formatMinute(editEndMin)}")
+                        }
+                    }
+                    Text(
+                        if (editStartMin > editEndMin) {
+                            "跨午夜时段：当天 ${NavFavorites.formatMinute(editStartMin)} 至次日 ${NavFavorites.formatMinute(editEndMin)}"
+                        } else if (editStartMin == editEndMin) {
+                            "起止时间相同：全天 24 小时生效"
+                        } else {
+                            "当天 ${NavFavorites.formatMinute(editStartMin)} 至 ${NavFavorites.formatMinute(editEndMin)}"
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("目标目的地", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val selectedName = favorites.firstOrNull { it.id == editRuleFavId }?.name
+                    ChipRow(
+                        options = favorites.map { it.name },
+                        selected = selectedName,
+                    ) { pickedName ->
+                        favorites.firstOrNull { it.name == pickedName }?.let { editRuleFavId = it.id }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targetId = editRuleFavId.ifBlank { favorites.firstOrNull()?.id.orEmpty() }
+                        if (targetId.isBlank()) {
+                            Toast.makeText(ctx, "请先选择目的地", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        val r = NavFavorites.TimeRule().apply {
+                            id = editingRule?.id.orEmpty()
+                            startMinute = editStartMin
+                            endMinute = editEndMin
+                            favoriteId = targetId
+                        }
+                        NavFavorites.saveRule(ctx, r)
+                        if (!scheduleEnabled) {
+                            NavFavorites.setScheduleEnabled(ctx, true)
+                            scheduleEnabled = true
+                        }
+                        timeRules = NavFavorites.listRules(ctx)
+                        ruleEditorOpen = false
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { ruleEditorOpen = false }) { Text("取消") }
             },
         )
     }

@@ -50,4 +50,41 @@ class NavFavoritesTest {
         val uri = fav("", 30.0, 104.0).motorUri()
         assertEquals(true, uri.contains("dname=%E7%9B%AE%E7%9A%84%E5%9C%B0"))
     }
+
+    @Test
+    fun timeRuleMatchesNormalAndOvernightRanges() {
+        val morning = NavFavorites.TimeRule().apply {
+            id = "m"
+            startMinute = 5 * 60
+            endMinute = 13 * 60
+            favoriteId = "work"
+        }
+        val evening = NavFavorites.TimeRule().apply {
+            id = "e"
+            startMinute = 13 * 60
+            endMinute = 5 * 60
+            favoriteId = "home"
+        }
+        assertEquals(true, morning.matches(5 * 60))
+        assertEquals(true, morning.matches(9 * 60 + 30))
+        assertEquals(false, morning.matches(13 * 60))
+        assertEquals(true, evening.matches(13 * 60))
+        assertEquals(true, evening.matches(23 * 60 + 59))
+        assertEquals(true, evening.matches(0))
+        assertEquals(true, evening.matches(4 * 60 + 59))
+        assertEquals(false, evening.matches(5 * 60))
+        assertEquals("05:00–13:00", morning.rangeLabel())
+    }
+
+    @Test
+    fun buildDefaultRulesMapsHomeAndWork() {
+        val home = fav("家", 30.0, 104.0).apply { id = "h1" }
+        val work = fav("公司", 30.1, 104.1).apply { id = "w1" }
+        val rules = NavFavorites.buildDefaultRules(listOf(home, work))
+        assertEquals(2, rules.size)
+        val hitMorning = NavFavorites.matchedRuleAt(rules, listOf(home, work), 8 * 60 + 30)
+        val hitEvening = NavFavorites.matchedRuleAt(rules, listOf(home, work), 18 * 60 + 30)
+        assertEquals("w1", hitMorning?.favoriteId)
+        assertEquals("h1", hitEvening?.favoriteId)
+    }
 }

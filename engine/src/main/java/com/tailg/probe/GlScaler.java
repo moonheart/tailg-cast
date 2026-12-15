@@ -39,7 +39,7 @@ public final class GlScaler implements SurfaceTexture.OnFrameAvailableListener {
     private final float insetFrac;   // 顶部要裁掉的黑边占比（0~0.5）
     private final boolean pad;       // true: 不缩放，把源贴在目标画布指定 y 位置
     private final int padY;          // pad 模式下的目标 y（像素）
-    private int srcW, srcH;
+    private volatile int srcW, srcH;
 
     private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
     private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
@@ -72,6 +72,13 @@ public final class GlScaler implements SurfaceTexture.OnFrameAvailableListener {
         this.fill = fill;
         this.pad = pad;
         this.padY = padY;
+    }
+
+    public void setSourceSize(int w, int h) {
+        if (w > 0 && h > 0) {
+            srcW = w;
+            srcH = h;
+        }
     }
 
     /** 不缩放，把 srcW×srcH 的源贴在 dstW×dstH 画布的 (0,padY)，其余留黑。 */

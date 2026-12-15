@@ -40,6 +40,10 @@ public final class CastEngine {
     private VirtualDisplay virtualDisplay;
     private GlScaler scaler;
     private CarlifeBridge carlifeBridge;
+    private CarlifeDecoder carlifeDecoder;
+    private CarlifeAudio carlifeMediaAudio;
+    private CarlifeAudio carlifeNavAudio;
+    private volatile long lastCarlifeKeyReqAt;
     private int vdContentH = 600;   // 虚拟屏实际内容高度（安全区时为 castHeight-safeTop-safeBottom）
     private Thread drainThread;
 
@@ -318,11 +322,6 @@ public final class CastEngine {
             try {
                 int vw = cfg.castWidth;
                 int vh = cfg.castHeight;
-                CarlifeBridge cb = carlifeBridge;
-                if (cb != null) {
-                    vw = cb.videoWidth();
-                    vh = cb.videoHeight();
-                }
                 os.write(videoHeader(vw, vh));
                 byte[] c = codecConfig;
                 if (c != null) os.write(c);
@@ -402,6 +401,33 @@ public final class CastEngine {
             codecConfig = null;
             lastKey = null;
             lastKeyAt = 0L;
+            lastCarlifeKeyReqAt = 0L;
+            vdContentH = cfg.castHeight;
+            try {
+                startVideoEncoder();
+                scaler = new GlScaler(cfg.castWidth, cfg.castHeight,
+                        cfg.castWidth, cfg.castHeight, cfg.castFill, 0f);
+                Surface decodeSurface = scaler.prepare(inputSurface);
+                carlifeDecoder = new CarlifeDecoder(decodeSurface, (w, h) -> {
+                    GlScaler s = scaler;
+                    if (s != null) s.setSourceSize(w, h);
+                    return kotlin.Unit.INSTANCE;
+                });
+                drainThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        drainLoop();
+                    }
+                }, "cast-drain");
+                drainThread.start();
+            } catch (Throwable t) {
+                LogSink.line("CARLIFE", "CarLife 重编码管线启动失败: " + t);
+                state("CarLife 重编码启动失败");
+                stop();
+                return;
+            }
+            carlifeMediaAudio = new CarlifeAudio(false);
+            carlifeNavAudio = new CarlifeAudio(true);
             carlifeBridge = new CarlifeBridge(cfg.castWidth, cfg.castHeight, cfg.castFps,
                     new CarlifeBridge.Callback() {
                         @Override
@@ -410,17 +436,54 @@ public final class CastEngine {
                         }
 
                         @Override
+                        public void onVideoInit(int width, int height, int fps) {
+                            GlScaler s = scaler;
+                            if (s != null) s.setSourceSize(width, height);
+                            CarlifeDecoder dec = carlifeDecoder;
+                            if (dec != null) dec.reset();
+                        }
+
+                        @Override
                         public void onH264Frame(byte[] nalu) {
-                            pushExternalH264(nalu);
+                            CarlifeDecoder dec = carlifeDecoder;
+                            CarlifeBridge cb = carlifeBridge;
+                            if (!running || dec == null || cb == null) return;
+                            boolean ok = dec.feed(nalu, cb.videoWidth(), cb.videoHeight());
+                            if (!ok) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastCarlifeKeyReqAt >= 2000L) {
+                                    lastCarlifeKeyReqAt = now;
+                                    new Thread(cb::requestKeyframe, "CarLife-KeyReq").start();
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onAudioFormat(boolean navigation, int rate, int channels, int format) {
+                            CarlifeAudio target = navigation ? carlifeNavAudio : carlifeMediaAudio;
+                            if (target != null) target.configure(rate, channels, format);
+                        }
+
+                        @Override
+                        public void onAudioFrame(boolean navigation, byte[] data, boolean aac) {
+                            CarlifeAudio target = navigation ? carlifeNavAudio : carlifeMediaAudio;
+                            if (target != null) target.accept(data, aac);
+                        }
+
+                        @Override
+                        public void onAudioStopped(boolean navigation, boolean pause) {
+                            CarlifeAudio target = navigation ? carlifeNavAudio : carlifeMediaAudio;
+                            if (target == null) return;
+                            if (pause) target.pause(); else target.reset();
                         }
                     },
                     () -> {
-                        ensureOcarCarlifeWithRoot();
+                        ensureCarlifeHost();
                         return kotlin.Unit.INSTANCE;
                     });
             carlifeBridge.start();
             state("CarLife 连接中…");
-            LogSink.line("CAST", "已启动 CarLife 车联转发模式 (" + cfg.castWidth + "x" + cfg.castHeight + ")");
+            LogSink.line("CAST", "已启动 CarLife 2.0 解码重编码转发模式 (" + cfg.castWidth + "x" + cfg.castHeight + ")");
             return;
         }
         if (cfg.carMode) {
@@ -457,43 +520,7 @@ public final class CastEngine {
                 }
             }
 
-            MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", cfg.castWidth, cfg.castHeight);
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, cfg.castBitrate);
-            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, cfg.castFps);
-            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.castIFrameInterval);
-            fmt.setInteger(MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-            fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000L);
-            // 关键：虚拟屏按手机刷新率出图（120Hz 的手机实测编码到 120fps），
-            // KEY_FRAME_RATE 只是提示，surface 输入要 max-fps-to-encoder 才真的限速。
-            // 官方 ProjectionEncoder 也是这么写的（30fps + max-fps-to-encoder）。
-            try {
-                fmt.setFloat("max-fps-to-encoder", cfg.castFps);
-                fmt.setInteger("operating-rate", cfg.castFps);
-            } catch (Throwable ignored) {
-            }
-            if (cfg.castProfileHigh) {
-                try {
-                    fmt.setInteger(MediaFormat.KEY_PROFILE, 8);      // AVCProfileHigh
-                    fmt.setInteger(MediaFormat.KEY_LEVEL, 4096);     // AVCLevel4
-                } catch (Throwable ignored) {
-                }
-            }
-
-            codec = MediaCodec.createEncoderByType("video/avc");
-            try {
-                codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            } catch (Throwable ce) {
-                LogSink.line("CAST", "configure(High) 失败，去掉 profile/level 重试: " + ce);
-                fmt.removeKey(MediaFormat.KEY_PROFILE);
-                fmt.removeKey(MediaFormat.KEY_LEVEL);
-                codec = MediaCodec.createEncoderByType("video/avc");
-                codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            }
-            inputSurface = codec.createInputSurface();
-            codec.start();
+            startVideoEncoder();
 
             if (projection != null) {
                 projection.registerCallback(new MediaProjection.Callback() {
@@ -633,10 +660,14 @@ public final class CastEngine {
             return;
         }
         if (!NavFavorites.isAutoStart(ctx)) return;
+        final NavFavorites.TimeRule hitRule = NavFavorites.matchedRule(ctx);
         final NavFavorites.Favorite fav = NavFavorites.active(ctx);
         if (fav == null) {
             LogSink.line("NAV", "自动导航已开启，但没有收藏点");
             return;
+        }
+        if (hitRule != null) {
+            LogSink.line("NAV", "按时段自动选择目的地(" + hitRule.rangeLabel() + "): " + fav.name);
         }
         new Thread(new Runnable() {
             @Override
@@ -1330,44 +1361,44 @@ public final class CastEngine {
         dump = null;
     }
 
-    private void pushExternalH264(byte[] nalu) {
-        if (!running || nalu == null || nalu.length < 5) return;
-        boolean hasSpsPps = false;
-        boolean isKey = false;
-        int firstIdrOffset = -1;
-        int limit = Math.min(nalu.length, 4096);
-        for (int i = 0; i + 4 < limit; i++) {
-            if (nalu[i] == 0 && nalu[i + 1] == 0) {
-                int sc = 0;
-                if (nalu[i + 2] == 1) sc = 3;
-                else if (nalu[i + 2] == 0 && i + 4 < nalu.length && nalu[i + 3] == 1) sc = 4;
-                if (sc > 0) {
-                    int t = nalu[i + sc] & 0x1F;
-                    if (t == 7 || t == 8) hasSpsPps = true;
-                    if (t == 5) {
-                        isKey = true;
-                        if (firstIdrOffset < 0) firstIdrOffset = i;
-                    }
-                }
+    private void startVideoEncoder() throws Exception {
+        MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", cfg.castWidth, cfg.castHeight);
+        fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, cfg.castBitrate);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, cfg.castFps);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.castIFrameInterval);
+        fmt.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000L);
+        // 关键：虚拟屏按手机刷新率出图（120Hz 的手机实测编码到 120fps），
+        // KEY_FRAME_RATE 只是提示，surface 输入要 max-fps-to-encoder 才真的限速。
+        // 官方 ProjectionEncoder 也是这么写的（30fps + max-fps-to-encoder）。
+        try {
+            fmt.setFloat("max-fps-to-encoder", cfg.castFps);
+            fmt.setInteger("operating-rate", cfg.castFps);
+        } catch (Throwable ignored) {
+        }
+        if (cfg.castProfileHigh) {
+            try {
+                fmt.setInteger(MediaFormat.KEY_PROFILE, 8);      // AVCProfileHigh
+                fmt.setInteger(MediaFormat.KEY_LEVEL, 4096);     // AVCLevel4
+            } catch (Throwable ignored) {
             }
         }
-        if (hasSpsPps && !isKey) {
-            codecConfig = nalu;
-            dumpWrite(nalu);
-            broadcast(nalu, false);
-            return;
+
+        codec = MediaCodec.createEncoderByType("video/avc");
+        try {
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        } catch (Throwable ce) {
+            LogSink.line("CAST", "configure(High) 失败，去掉 profile/level 重试: " + ce);
+            fmt.removeKey(MediaFormat.KEY_PROFILE);
+            fmt.removeKey(MediaFormat.KEY_LEVEL);
+            codec = MediaCodec.createEncoderByType("video/avc");
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         }
-        if (hasSpsPps && firstIdrOffset > 0) {
-            codecConfig = java.util.Arrays.copyOf(nalu, firstIdrOffset);
-        }
-        frames++;
-        if (isKey) {
-            lastKey = nalu;
-            lastKeyAt = System.currentTimeMillis();
-        }
-        lastFrame = nalu;
-        dumpWrite(nalu);
-        broadcast(nalu, isKey);
+        inputSurface = codec.createInputSurface();
+        codec.start();
     }
 
     private void broadcast(byte[] nal, boolean keyFrame) {
@@ -1449,17 +1480,6 @@ public final class CastEngine {
 
     /** 强制关键帧，方便中途接入的接收端立刻出画面。 */
     public void requestKeyFrame() {
-        if (carlifeBridge != null) {
-            PreviewSink ps = previewSink;
-            byte[] k = lastKey;
-            if (ps != null && k != null) {
-                try {
-                    ps.onFrame(k, true);
-                } catch (Throwable ignored) {
-                }
-            }
-            return;
-        }
         try {
             if (codec != null && Build.VERSION.SDK_INT >= 19) {
                 android.os.Bundle b = new android.os.Bundle();
@@ -1470,14 +1490,20 @@ public final class CastEngine {
         }
     }
 
-    private void ensureOcarCarlifeWithRoot() {
-        String cmd = "CAR_ID=$(sed -n 's/.*name=\"\\([0-9A-Fa-f:]\\{17\\}\\)\".*/\\1/p'"
-                + " /data/user/0/com.oplus.ocar/shared_prefs/auto_connect_data.xml | head -n 1); "
-                + "am start -a oplus.intent.action.START_CAR_CONNECT"
-                + " -n com.oplus.ocar/.settings.connect.union.CarUnionConnectRouteActivity"
-                + " --es carId \"${CAR_ID:-F8:00:0A:D3:80:00}\"";
-        RootShell.Result r = RootShell.runSu(cmd);
-        LogSink.line("CARLIFE", "su 拉起 START_CAR_CONNECT: ok=" + r.ok + " out=" + r.out);
+    private void ensureCarlifeHost() {
+        if (CarlifeHost.installed(ctx).contains(CarlifeHost.OPPO)) {
+            String cmd = "CAR_ID=$(sed -n 's/.*name=\"\\([0-9A-Fa-f:]\\{17\\}\\)\".*/\\1/p'"
+                    + " /data/user/0/com.oplus.ocar/shared_prefs/auto_connect_data.xml | head -n 1); "
+                    + "am start -a oplus.intent.action.START_CAR_CONNECT"
+                    + " -n com.oplus.ocar/.settings.connect.union.CarUnionConnectRouteActivity"
+                    + " --es carId \"${CAR_ID:-F8:00:0A:D3:80:00}\"";
+            RootShell.Result r = RootShell.runSu(cmd);
+            LogSink.line("CARLIFE", "su 拉起 START_CAR_CONNECT: ok=" + r.ok + " out=" + r.out);
+            if (r.ok) return;
+        }
+        kotlin.Pair<Boolean, String> launched = CarlifeHost.launchBest(ctx);
+        LogSink.line("CARLIFE", "免 Root 拉起结果: ok=" + launched.getFirst() + " msg=" + launched.getSecond());
+        state(launched.getSecond());
     }
 
     public synchronized void stop() {
@@ -1489,6 +1515,27 @@ public final class CastEngine {
             } catch (Throwable ignored) {
             }
             carlifeBridge = null;
+        }
+        if (carlifeDecoder != null) {
+            try {
+                carlifeDecoder.close();
+            } catch (Throwable ignored) {
+            }
+            carlifeDecoder = null;
+        }
+        if (carlifeMediaAudio != null) {
+            try {
+                carlifeMediaAudio.close();
+            } catch (Throwable ignored) {
+            }
+            carlifeMediaAudio = null;
+        }
+        if (carlifeNavAudio != null) {
+            try {
+                carlifeNavAudio.close();
+            } catch (Throwable ignored) {
+            }
+            carlifeNavAudio = null;
         }
         NavAutoState.disarm();
         dumpClose();

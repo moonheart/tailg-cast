@@ -521,22 +521,68 @@ public final class VdHelperMain {
     private static Object sInputManager;
     private static Method sInjectInput;
 
+    private static Method findInjectInputMethod(Object target) {
+        if (target == null) return null;
+        for (Method m : target.getClass().getMethods()) {
+            if (!"injectInputEvent".equals(m.getName())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length == 2 && p[0] == android.view.InputEvent.class && p[1] == int.class) {
+                return m;
+            }
+        }
+        return null;
+    }
+
     private static void prepareInput() {
-        try {
-            Class<?> c = Class.forName("android.hardware.input.InputManager");
-            sInputManager = c.getMethod("getInstance").invoke(null);
-            for (Method m : sInputManager.getClass().getMethods()) {
-                if (!"injectInputEvent".equals(m.getName())) continue;
-                Class<?>[] p = m.getParameterTypes();
-                if (p.length == 2 && p[0] == android.view.InputEvent.class) {
+        String source = null;
+        // Android 14+ 迁到 InputManagerGlobal，Android 17 彻底移除了 InputManager.getInstance()。
+        String[] singletons = {
+                "android.hardware.input.InputManagerGlobal",
+                "android.hardware.input.InputManager"
+        };
+        for (String cls : singletons) {
+            try {
+                Object inst = Class.forName(cls).getMethod("getInstance").invoke(null);
+                Method m = findInjectInputMethod(inst);
+                if (m != null) {
+                    sInputManager = inst;
                     sInjectInput = m;
+                    source = cls + ".getInstance()";
                     break;
                 }
+            } catch (Throwable ignored) {
             }
-            System.err.println("[helper] input 就绪 injectInputEvent=" + (sInjectInput != null));
-        } catch (Throwable t) {
-            System.err.println("[helper] input 不可用: " + t);
         }
+        if (sInjectInput == null && sCtx != null) {
+            try {
+                Object inst = sCtx.getSystemService(Context.INPUT_SERVICE);
+                Method m = findInjectInputMethod(inst);
+                if (m != null) {
+                    sInputManager = inst;
+                    sInjectInput = m;
+                    source = "Context.INPUT_SERVICE";
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (sInjectInput == null) {
+            try {
+                IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
+                        .getMethod("getService", String.class).invoke(null, "input");
+                Object inst = Class.forName("android.hardware.input.IInputManager$Stub")
+                        .getMethod("asInterface", IBinder.class).invoke(null, b);
+                Method m = findInjectInputMethod(inst);
+                if (m != null) {
+                    sInputManager = inst;
+                    sInjectInput = m;
+                    source = "IInputManager";
+                }
+            } catch (Throwable t) {
+                System.err.println("[helper] input 不可用: " + t);
+            }
+        }
+        System.err.println("[helper] input 就绪 injectInputEvent=" + (sInjectInput != null)
+                + (source != null ? " via=" + source : ""));
     }
 
     private static boolean sendMotion(int displayId, int action, int x, int y, long downTime, long eventTime) {
