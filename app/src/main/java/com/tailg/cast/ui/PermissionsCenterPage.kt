@@ -176,10 +176,10 @@ fun PermissionsCenterPage(
     SectionCard(
         title = "基础运行权限",
         icon = Icons.Filled.Lock,
-        helpText = "用于蓝牙车机扫描连接、Wi-Fi 状态读取以及前台投屏通知展示。",
+        helpText = "用于蓝牙车机扫描连接、Wi-Fi 状态读取、局域网/本地网络车机通信（Android 17+ 投屏必需）以及前台投屏通知展示。",
     ) {
         StatusLine(
-            name = "蓝牙 / Wi-Fi / 通知",
+            name = "蓝牙 / Wi-Fi / 本地网络 / 通知",
             state = if (basicOk) "已全部授予" else "有缺失项",
             ok = basicOk,
             warn = !basicOk,

@@ -164,6 +164,9 @@ internal fun neededPermissions(ctx: Context): Array<String> {
         list += Manifest.permission.NEARBY_WIFI_DEVICES
         list += Manifest.permission.POST_NOTIFICATIONS
     }
+    if (Build.VERSION.SDK_INT >= 37) {
+        list += "android.permission.ACCESS_LOCAL_NETWORK"
+    }
     if (Build.VERSION.SDK_INT <= 30) {
         list += Manifest.permission.ACCESS_FINE_LOCATION
     }
