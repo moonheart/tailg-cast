@@ -51,6 +51,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -147,6 +148,7 @@ fun CastApp() {
     var shizukuReady by remember { mutableStateOf(ShizukuBridge.isReady()) }
     var shizukuGranted by remember { mutableStateOf(ShizukuBridge.isGranted()) }
     var shizukuText by remember { mutableStateOf(ShizukuBridge.status()) }
+    val privConnected by PrivKitBridge.connected.collectAsState()
 
     fun refreshShizuku() {
         shizukuReady = ShizukuBridge.isReady()
@@ -238,8 +240,11 @@ fun CastApp() {
         if (!rideBusy) rideUserRefreshing = false
     }
 
-    LaunchedEffect(cfg.vdBackend(), shizukuReady, shizukuGranted) {
-        if (cfg.vdBackend() == "shizuku") {
+    LaunchedEffect(cfg.vdBackend(), shizukuReady, shizukuGranted, privConnected) {
+        if (privConnected) {
+            RootShell.setExecutor(PrivKitBridge)
+            CastEngine.setHelperLauncher(null)
+        } else if (cfg.vdBackend() == "shizuku") {
             CastEngine.setHelperLauncher(ShizukuBridge)
             RootShell.setExecutor(ShizukuBridge)
         } else {

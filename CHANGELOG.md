@@ -2,6 +2,13 @@
 
 本文件记录 **王者骑行助手 (`tailg-cast`)** 各版本的变更内容。每次通过 `v*` 标签触发 GitHub Actions 发版时，CI 会自动从本文件中提取对应版本的更新说明作为 Release Notes。
 
+## [v0.6.2] - 2026-12-22
+
+### 修复
+- **修复 ColorOS 17 / Android 17 手机息屏后投屏全黑**：Android 17 的 `DisplayGroupAllocator` 会将常规虚拟屏强制归入主屏 `DisplayGroup 0`，导致主屏息屏时虚拟屏随之一并进入 `DOZE_SUSPEND` 黑屏。现改为在 Android 17+ 以 `shell (uid=2000)` 身份通过 `VirtualDeviceManager`（绑定 `COMPANION_DEVICE_APP_STREAMING` 并去掉 `FLAG_OWN_DISPLAY_GROUP`）创建虚拟屏，获得独立 `DisplayGroup` 与 `PowerGroup`，手机息屏后持续推送清晰地图画面。
+- **修复 `PrivKitBridge` 已连接时 `RootShell` 被未连接的 `ShizukuBridge` 覆盖**：`CastApp` 订阅 `PrivKitBridge.connected`，特权服务在线时优先绑定 `PrivKitBridge`，避免 `id -u` / 布局检测 / 自动导航拉起报错 `Shizuku 未连接/未授权`。
+- **修复独立 `app_process` 助手跳过输入/保活初始化**：修复 `VdHelperMain.main()` 在调用 `init()` 前提前赋值 `sCtx` 导致 `prepareInput()` 与 `preparePower()` 被跳过的问题，恢复自动点击「开始导航」与内嵌预览小窗触控。
+
 ## [v0.6.1] - 2026-12-17
 
 ### 修复

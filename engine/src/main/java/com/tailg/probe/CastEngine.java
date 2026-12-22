@@ -978,10 +978,46 @@ public final class CastEngine {
     private int helperDisplayId = -1;
     private volatile boolean helperIgnoreApplied = false;
 
-    /** 起 root 助手并等它把 binder 送过来。 */
+    /** 起 root/shell 助手并等它把 binder 送过来。 */
     private boolean startHelper() {
         if (helper != null && helper.asBinder().pingBinder()) return true;
         helper = null;
+        // Android 17 上需要通过 VirtualDeviceManager 建屏才能拿到独立 DisplayGroup（避免息屏黑屏），
+        // 而 VirtualDeviceManagerService 校验 callingUid 必须与 com.android.shell (uid 2000) 匹配。
+        // 若当前特权环境为 root (uid 0)，先通过 su 2000 启动一个 shell 身份的 VdHelperMain。
+        if (android.os.Build.VERSION.SDK_INT >= 37) {
+            try {
+                RootShell.Result idRes = RootShell.run("id -u");
+                if (idRes.ok && "0".equals(idRes.out.trim())) {
+                    final java.util.concurrent.CountDownLatch shellLatch =
+                            new java.util.concurrent.CountDownLatch(1);
+                    VdProvider.setOnHelper(new VdProvider.OnHelper() {
+                        @Override
+                        public void onHelper(IBinder b) {
+                            helper = IVdHelper.Stub.asInterface(b);
+                            shellLatch.countDown();
+                        }
+                    });
+                    String apk = ctx.getApplicationInfo().sourceDir;
+                    String inner = "CLASSPATH=" + apk
+                            + " app_process /system/bin --nice-name=tailg-vd-shell "
+                            + VdHelperMain.class.getName() + " " + VdProvider.AUTHORITY
+                            + " >/dev/null 2>&1 &";
+                    RootShell.run("su 2000 -c \"" + inner + "\"");
+                    if (shellLatch.await(4, java.util.concurrent.TimeUnit.SECONDS)
+                            && helper != null && helper.asBinder().pingBinder()) {
+                        LogSink.line("CAST", "Android 17 shell(uid=2000) 助手已就绪");
+                        return true;
+                    }
+                    helper = null;
+                    LogSink.line("CAST", "Android 17 shell 助手未会合，回退 priv-kit UserService");
+                } else {
+                    LogSink.line("CAST", "Android 17 id -u=" + (idRes.ok ? idRes.out.trim() : ("fail:" + idRes.out)));
+                }
+            } catch (Throwable t) {
+                LogSink.line("CAST", "Android 17 shell 助手启动异常，回退: " + t);
+            }
+        }
         DirectHelperProvider dp = sDirectHelperProvider;
         if (dp != null && dp.available()) {
             try {

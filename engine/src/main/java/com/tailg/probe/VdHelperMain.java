@@ -39,7 +39,9 @@ import java.util.regex.Pattern;
 public final class VdHelperMain {
 
     private static Context sCtx;
+    private static boolean sInitialized;
     private static final Map<Integer, Object> DISPLAYS = new HashMap<>();
+    private static final Map<Integer, Object> VIRTUAL_DEVICES = new HashMap<>();
     private static final Map<Integer, Boolean> AWAKE = new HashMap<>();
     private static final Map<Integer, Boolean> IGNORE_APPLIED = new HashMap<>();
     private static Handler sMain;   // 静态初始化阶段还没有 Looper，必须延迟创建
@@ -56,15 +58,16 @@ public final class VdHelperMain {
     public static void main(String[] args) {
         Looper.prepareMainLooper();
         final String authority = args.length > 0 ? args[0] : VdProvider.AUTHORITY;
+        Context sysCtx;
         try {
-            sCtx = resolveSystemContext();
+            sysCtx = resolveSystemContext();
         } catch (Throwable t) {
             System.err.println("[helper] systemMain 失败: " + t);
             System.exit(2);
             return;
         }
         try {
-            init(sCtx);
+            init(sysCtx);
             Bundle in = new Bundle();
             in.putBinder("helper", new Impl());
             // 不能用 ContentResolver.call：本进程没有 ActivityManager 里的 app 记录，
@@ -95,10 +98,145 @@ public final class VdHelperMain {
 
 
     public static synchronized void init(Context ctx) {
-        if (sCtx != null) return;
+        if (sInitialized) return;
+        sInitialized = true;
         sCtx = ctx;
         preparePower();
         prepareInput();
+    }
+
+    private static final int FLAG_OWN_DISPLAY_GROUP = 1 << 11; // 2048
+    private static final String VDEV_MAC = "02:00:00:54:4c:01";
+    private static final String VDEV_PKG = "com.android.shell";
+    private static final String VDEV_PROFILE = "android.app.role.COMPANION_DEVICE_APP_STREAMING";
+
+    private static Context resolveShellContext() {
+        Context base = sCtx;
+        try {
+            Context pc = sCtx.createPackageContext(VDEV_PKG, 0);
+            if (pc != null) base = pc;
+        } catch (Throwable ignored) {
+        }
+        final Context target = base;
+        return new ContextWrapper(target) {
+            @Override
+            public Context getApplicationContext() {
+                return this;
+            }
+
+            @Override
+            public android.content.AttributionSource getAttributionSource() {
+                return new android.content.AttributionSource.Builder(android.os.Process.myUid())
+                        .setPackageName(VDEV_PKG)
+                        .build();
+            }
+
+            @Override
+            public String getPackageName() {
+                return VDEV_PKG;
+            }
+
+            @Override
+            public String getOpPackageName() {
+                return VDEV_PKG;
+            }
+        };
+    }
+
+    private static int findAssociationId(String listOut, String pkg) {
+        Pattern p = Pattern.compile("Association\\{mId=(\\d+),[^}]*mPackageName='"
+                + Pattern.quote(pkg) + "'[^}]*mDeviceProfile='([^']*)'[^}]*mRevoked=false");
+        Matcher m = p.matcher(listOut);
+        int fallback = -1;
+        while (m.find()) {
+            String profile = m.group(2);
+            if (profile == null || !profile.contains("STREAMING")) continue;
+            int id = Integer.parseInt(m.group(1));
+            if (m.group(0).toLowerCase().contains(VDEV_MAC)) return id;
+            if (fallback < 0) fallback = id;
+        }
+        return fallback;
+    }
+
+    private static int ensureCompanionAssociationId(String pkg) {
+        String out = execOut("cmd companiondevice list 0");
+        int id = findAssociationId(out, pkg);
+        if (id > 0) return id;
+        exec("cmd companiondevice associate 0 " + pkg + " " + VDEV_MAC + " " + VDEV_PROFILE);
+        out = execOut("cmd companiondevice list 0");
+        return findAssociationId(out, pkg);
+    }
+
+    /**
+     * Android 17 的 DisplayGroupAllocator 会把普通虚拟屏（即使带 FLAG_OWN_DISPLAY_GROUP）
+     * 强行塞进主屏 DisplayGroup 0，导致手机息屏时虚拟屏一起进入 DOZE_SUSPEND 黑屏。
+     * 通过 VirtualDeviceManager 建屏并去掉 FLAG_OWN_DISPLAY_GROUP，可走
+     * needsDeviceDisplayGroup 分支分配独立 DisplayGroup / PowerGroup，息屏不黑。
+     */
+    private static Object createVirtualDisplayViaVirtualDevice(
+            android.hardware.display.VirtualDisplayConfig config,
+            Object[] outDevice) throws Exception {
+        Context callCtx = resolveShellContext();
+        int assocId = ensureCompanionAssociationId(VDEV_PKG);
+        if (assocId <= 0) {
+            throw new IllegalStateException("无法获取 CompanionDevice associationId pkg=" + VDEV_PKG);
+        }
+        Object vdm = null;
+        try {
+            IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "virtualdevice");
+            Object ivdm = Class.forName("android.companion.virtual.IVirtualDeviceManager$Stub")
+                    .getMethod("asInterface", IBinder.class).invoke(null, b);
+            vdm = Class.forName("android.companion.virtual.VirtualDeviceManager")
+                    .getConstructor(Class.forName("android.companion.virtual.IVirtualDeviceManager"), Context.class)
+                    .newInstance(ivdm, callCtx);
+        } catch (Throwable t) {
+            System.err.println("[helper] 构造 VirtualDeviceManager 失败，改用 getSystemService: " + cause(t));
+            vdm = callCtx.getSystemService("virtualdevice");
+        }
+        if (vdm == null) {
+            throw new IllegalStateException("VirtualDeviceManager 服务不可用");
+        }
+        Class<?> paramsBuilderCls = Class.forName("android.companion.virtual.VirtualDeviceParams$Builder");
+        Object pb = paramsBuilderCls.getConstructor().newInstance();
+        try {
+            paramsBuilderCls.getMethod("setLockState", int.class).invoke(pb, 1 /* LOCK_STATE_ALWAYS_UNLOCKED */);
+        } catch (Throwable ignored) {
+        }
+        try {
+            paramsBuilderCls.getMethod("setName", String.class).invoke(pb, "tailg-vd");
+        } catch (Throwable ignored) {
+        }
+        Object params = paramsBuilderCls.getMethod("build").invoke(pb);
+        Method createVdev = vdm.getClass().getMethod("createVirtualDevice",
+                int.class, Class.forName("android.companion.virtual.VirtualDeviceParams"));
+        Object vdev = createVdev.invoke(vdm, assocId, params);
+        if (vdev == null) {
+            throw new IllegalStateException("createVirtualDevice 返回 null");
+        }
+        try {
+            Method createVd = vdev.getClass().getMethod("createVirtualDisplay",
+                    android.hardware.display.VirtualDisplayConfig.class,
+                    java.util.concurrent.Executor.class,
+                    android.hardware.display.VirtualDisplay.Callback.class);
+            Object vd = createVd.invoke(vdev, config, null, null);
+            if (vd == null) {
+                try {
+                    vdev.getClass().getMethod("close").invoke(vdev);
+                } catch (Throwable ignored) {
+                }
+                throw new IllegalStateException("VirtualDevice.createVirtualDisplay 返回 null");
+            }
+            outDevice[0] = vdev;
+            System.err.println("[helper] VirtualDevice 建屏成功 assocId=" + assocId + " pkg=" + VDEV_PKG);
+            return vd;
+        } catch (Throwable t) {
+            try {
+                vdev.getClass().getMethod("close").invoke(vdev);
+            } catch (Throwable ignored) {
+            }
+            throw t instanceof Exception ? (Exception) t : new RuntimeException(t);
+        }
     }
 
     /**
@@ -223,42 +361,84 @@ public final class VdHelperMain {
         public int createDisplay(Surface surface, int w, int h, int dpi, int flags,
                                  boolean ignoreSizeRestrictions) {
             Object vd = null;
+            Object[] vdevHolder = new Object[1];
             boolean configMode = false;
             boolean ignoreApplied = false;
+            final String vdName = "tailg-vd";
 
-            // 新路径：VirtualDisplayConfig + setIgnoreActivitySizeRestrictions。
-            // 后者是 @SystemApi/@FlaggedApi；反射不到或被系统忽略时，仍可回退旧接口。
-            try {
-                android.hardware.display.VirtualDisplayConfig.Builder b =
-                        new android.hardware.display.VirtualDisplayConfig.Builder(
-                                "tailg-vd", w, h, dpi)
-                                .setFlags(flags)
-                                .setSurface(surface);
-                if (ignoreSizeRestrictions) {
+            // Android 17+ 优先通过 VirtualDeviceManager 建屏（去掉 FLAG_OWN_DISPLAY_GROUP），
+            // 绕过 DisplayGroupAllocator 强行归入 DisplayGroup 0 的行为，获得独立 DisplayGroup / PowerGroup。
+            if (android.os.Build.VERSION.SDK_INT >= 37) {
+                try {
+                    int vdevFlags = flags & ~FLAG_OWN_DISPLAY_GROUP;
+                    android.hardware.display.VirtualDisplayConfig.Builder b =
+                            new android.hardware.display.VirtualDisplayConfig.Builder(
+                                    vdName, w, h, dpi)
+                                    .setFlags(vdevFlags)
+                                    .setSurface(surface);
+                    if (ignoreSizeRestrictions) {
+                        try {
+                            b.getClass().getMethod("setIgnoreActivitySizeRestrictions", boolean.class)
+                                    .invoke(b, true);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    android.hardware.display.VirtualDisplayConfig config = b.build();
+                    boolean cfgIgnore = false;
                     try {
-                        b.getClass().getMethod("setIgnoreActivitySizeRestrictions", boolean.class)
-                                .invoke(b, true);
+                        Object applied = config.getClass()
+                                .getMethod("isIgnoreActivitySizeRestrictions").invoke(config);
+                        cfgIgnore = Boolean.TRUE.equals(applied);
+                    } catch (Throwable ignored) {
+                    }
+                    vd = createVirtualDisplayViaVirtualDevice(config, vdevHolder);
+                    ignoreApplied = cfgIgnore;
+                    configMode = true;
+                    System.err.println("[helper] 建屏(VirtualDevice) " + w + "x" + h + "@" + dpi
+                            + " flags=" + vdevFlags + " 请求ignore=" + ignoreSizeRestrictions
+                            + " 生效=" + ignoreApplied);
+                } catch (Throwable t) {
+                    System.err.println("[helper] VirtualDevice 建屏失败，回退常规建屏: " + cause(t));
+                }
+            }
+
+            // 常规路径：VirtualDisplayConfig + setIgnoreActivitySizeRestrictions。
+            // 后者是 @SystemApi/@FlaggedApi；反射不到或被系统忽略时，仍可回退旧接口。
+            if (vd == null) {
+                try {
+                    android.hardware.display.VirtualDisplayConfig.Builder b =
+                            new android.hardware.display.VirtualDisplayConfig.Builder(
+                                    vdName, w, h, dpi)
+                                    .setFlags(flags)
+                                    .setSurface(surface);
+                    if (ignoreSizeRestrictions) {
+                        try {
+                            b.getClass().getMethod("setIgnoreActivitySizeRestrictions", boolean.class)
+                                    .invoke(b, true);
+                        } catch (Throwable t) {
+                            System.err.println("[helper] setIgnoreActivitySizeRestrictions 不可用: "
+                                    + cause(t));
+                        }
+                    }
+                    android.hardware.display.VirtualDisplayConfig config = b.build();
+                    boolean cfgIgnore = false;
+                    try {
+                        Object applied = config.getClass()
+                                .getMethod("isIgnoreActivitySizeRestrictions").invoke(config);
+                        cfgIgnore = Boolean.TRUE.equals(applied);
                     } catch (Throwable t) {
-                        System.err.println("[helper] setIgnoreActivitySizeRestrictions 不可用: "
+                        System.err.println("[helper] isIgnoreActivitySizeRestrictions 不可用: "
                                 + cause(t));
                     }
-                }
-                android.hardware.display.VirtualDisplayConfig config = b.build();
-                try {
-                    Object applied = config.getClass()
-                            .getMethod("isIgnoreActivitySizeRestrictions").invoke(config);
-                    ignoreApplied = Boolean.TRUE.equals(applied);
+                    vd = createVirtualDisplayCompat(config);
+                    ignoreApplied = cfgIgnore;
+                    configMode = true;
+                    System.err.println("[helper] 建屏(Config) name=" + vdName + " " + w + "x" + h + "@" + dpi
+                            + " flags=" + flags + " 请求ignore=" + ignoreSizeRestrictions
+                            + " 生效=" + ignoreApplied);
                 } catch (Throwable t) {
-                    System.err.println("[helper] isIgnoreActivitySizeRestrictions 不可用: "
-                            + cause(t));
+                    System.err.println("[helper] Config 建屏失败(name=" + vdName + ")，回退旧接口: " + cause(t));
                 }
-                vd = createVirtualDisplayCompat(config);
-                configMode = true;
-                System.err.println("[helper] 建屏(Config) " + w + "x" + h + "@" + dpi
-                        + " flags=" + flags + " 请求ignore=" + ignoreSizeRestrictions
-                        + " 生效=" + ignoreApplied);
-            } catch (Throwable t) {
-                System.err.println("[helper] Config 建屏失败，回退旧接口: " + cause(t));
             }
 
             if (vd == null) {
@@ -280,6 +460,7 @@ public final class VdHelperMain {
                         .getDisplayId();
                 synchronized (DISPLAYS) {
                     DISPLAYS.put(id, vd);
+                    if (vdevHolder[0] != null) VIRTUAL_DEVICES.put(id, vdevHolder[0]);
                     IGNORE_APPLIED.put(id, ignoreApplied);
                 }
                 startAwake(id);
@@ -486,14 +667,23 @@ public final class VdHelperMain {
         @Override
         public void destroy(int displayId) {
             Object vd;
+            Object vdev;
             synchronized (DISPLAYS) {
                 vd = DISPLAYS.remove(displayId);
+                vdev = VIRTUAL_DEVICES.remove(displayId);
                 AWAKE.remove(displayId);
             }
-            if (vd == null) return;
-            try {
-                vd.getClass().getMethod("release").invoke(vd);
-            } catch (Throwable ignored) {
+            if (vd != null) {
+                try {
+                    vd.getClass().getMethod("release").invoke(vd);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (vdev != null) {
+                try {
+                    vdev.getClass().getMethod("close").invoke(vdev);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
