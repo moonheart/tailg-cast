@@ -235,6 +235,7 @@ public class ProbeService extends Service {
                         .setContentTitle("台铃投屏运行中")
                         .setContentText("投屏进行中")
                         .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                        .setContentIntent(launchAppIntent(svc))
                         .setOngoing(true)
                         .build();
                 if (Build.VERSION.SDK_INT >= 29) {
@@ -389,11 +390,23 @@ public class ProbeService extends Service {
         }
     }
 
+    private static PendingIntent launchAppIntent(Context ctx) {
+        Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+        if (launch == null) return null;
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getActivity(ctx, 1, launch, flags);
+    }
+
     private void startAsForeground() {
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("台铃投屏运行中")
                 .setContentText("监听 17818 / 15456 / 15457")
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentIntent(launchAppIntent(this))
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= 29) {

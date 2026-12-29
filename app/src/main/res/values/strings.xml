@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">王者骑行助手</string>
-    <string name="nav_accessibility_description">用于在高德或百度地图路线页自动点击「开始导航」。只在地图路线界面查找该按钮，不会点击「同意」或其他按钮。</string>
+    <string name="nav_accessibility_description">用于在高德或百度地图路线页自动点击「开始导航」，并在导航中每分钟检查是否到达终点（到达后自动停止投屏、退出地图并停止后台服务）。不会点击「同意」或其他无关按钮。</string>
+    <string name="shortcut_start_nav">开始导航</string>
+    <string name="shortcut_start_nav_long">启动投屏并开始导航</string>
+    <string name="shortcut_stop_nav">停止导航</string>
+    <string name="shortcut_stop_nav_long">停止投屏、退出地图并停后台</string>
 </resources>

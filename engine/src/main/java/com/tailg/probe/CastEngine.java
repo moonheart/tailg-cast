@@ -72,6 +72,10 @@ public final class CastEngine {
         }
     }
 
+    public String appDisplayPkg() {
+        return cfg.appDisplayPkg;
+    }
+
     public int castWidth() {
         return cfg.castWidth;
     }

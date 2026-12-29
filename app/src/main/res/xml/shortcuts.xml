@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="start_nav"
+        android:enabled="true"
+        android:icon="@drawable/ic_ctrl_navigation"
+        android:shortcutShortLabel="@string/shortcut_start_nav"
+        android:shortcutLongLabel="@string/shortcut_start_nav_long">
+        <intent
+            android:action="com.tailg.cast.action.START_NAV"
+            android:targetPackage="com.tailg.cast"
+            android:targetClass="com.tailg.cast.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="stop_nav"
+        android:enabled="true"
+        android:icon="@drawable/ic_nav_cast"
+        android:shortcutShortLabel="@string/shortcut_stop_nav"
+        android:shortcutLongLabel="@string/shortcut_stop_nav_long">
+        <intent
+            android:action="com.tailg.cast.action.STOP_NAV"
+            android:targetPackage="com.tailg.cast"
+            android:targetClass="com.tailg.cast.ShortcutActionActivity" />
+    </shortcut>
+</shortcuts>

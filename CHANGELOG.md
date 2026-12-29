@@ -2,6 +2,13 @@
 
 本文件记录 **王者骑行助手 (`tailg-cast`)** 各版本的变更内容。每次通过 `v*` 标签触发 GitHub Actions 发版时，CI 会自动从本文件中提取对应版本的更新说明作为 Release Notes。
 
+## [v0.7.0] - 2026-12-29
+
+### 新增
+- **导航中每分钟自动检查是否到达终点**：`NavAccessibilityService` 在投屏地图运行时每 `60s` 采样虚拟屏可见文本，由 `NavArrivalDetector` 识别高德/百度到达总结页（如「终点附近停车场」「找到目的地了吗」「用时XX分钟 + 最高XXkm/h」等），避开路线规划页与导航中界面；检测到到达后自动执行停止投屏、强退地图（`am force-stop`）、停止 `ProbeService` 后台服务（保留无障碍服务开启），并发送「已到达终点」提醒通知（同一次投屏去重）。
+- **桌面图标长按快捷方式**：新增 `start_nav`（「开始导航」）与 `stop_nav`（「停止导航」）静态快捷方式及无界面透明中转 `ShortcutActionActivity`，支持长按图标（或拖到桌面）一键启动投屏导航，或一键停止投屏、退出地图并停后台服务。
+- **通知栏点击进入 App**：为 `ProbeService` 的常驻前台通知与 `NavAccessibilityService` 的到达提醒通知补齐跳转 `MainActivity` 的 `PendingIntent`（`NEW_TASK | SINGLE_TOP | CLEAR_TOP`）。
+
 ## [v0.6.2] - 2026-12-22
 
 ### 修复
