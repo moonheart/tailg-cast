@@ -1,5 +1,8 @@
 package com.tailg.cast.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +19,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -334,6 +338,24 @@ fun SettingsPage(
             InfoLine("版本", appVersion)
             InfoLine("协议", "17818 / 15456 / 15457 / 18888 / 19000")
             InfoLine("构建", "Kotlin 2.4 · Compose · AGP 8.13")
+            InfoLine("GitHub", "moonheart/tailg-cast")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = { openUrl(ctx, GITHUB_REPO_URL) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("开源仓库")
+                }
+                OutlinedButton(
+                    onClick = { openUrl(ctx, GITHUB_ISSUES_URL) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("问题反馈")
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -360,6 +382,20 @@ fun SettingsPage(
                 }
             }
         }
+    }
+}
+
+private const val GITHUB_REPO_URL = "https://github.com/moonheart/tailg-cast"
+private const val GITHUB_ISSUES_URL = "https://github.com/moonheart/tailg-cast/issues"
+
+private fun openUrl(ctx: Context, url: String) {
+    try {
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (_: Throwable) {
+        Toast.makeText(ctx, "无法打开链接：$url", Toast.LENGTH_SHORT).show()
     }
 }
 
